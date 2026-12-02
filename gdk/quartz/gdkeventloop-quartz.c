@@ -748,9 +748,8 @@ poll_func (GPollFD *ufds,
   NSDate *limit_date;
   gint n_ready;
 
-  static GPollFD *last_ufds;
-
-  last_ufds = ufds;
+  static guint64 poll_generation;
+  guint64 this_poll_generation = ++poll_generation;
 
   n_ready = select_thread_start_poll (ufds, nfds, timeout_);
   if (n_ready > 0)
@@ -770,16 +769,16 @@ poll_func (GPollFD *ufds,
                                dequeue: YES];
   getting_events--;
 
-  /* We check if last_ufds did not change since the time this function was
-   * called. It is possible that a recursive main loop (and thus recursive
-   * invocation of this poll function) is triggered while in
-   * nextEventMatchingMask:. If during that time new fds are added,
-   * the cached fds array might be replaced in g_main_context_iterate().
-   * So, we should avoid accessing the old fd array (still pointed at by
-   * ufds) here in that case, since it might have been freed. We avoid this
-   * by not calling the collect stage.
+  /* Native callbacks can recursively iterate the GLib main context while
+   * nextEventMatchingMask: is running. The nested poll replaces the shared
+   * select-thread state, even when GLib reuses the same GPollFD allocation.
+   * Pointer identity therefore cannot establish ownership of poll results.
+   * Do not touch ufds after recursion: it may also have been reallocated.
+   * Return no readiness and let the next main-context iteration poll again.
    */
-  if (last_ufds == ufds && n_ready < 0)
+  if (this_poll_generation != poll_generation)
+    n_ready = 0;
+  else if (n_ready < 0)
     n_ready = select_thread_collect_poll (ufds, nfds);
       
   if (event &&
